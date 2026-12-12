@@ -6,7 +6,7 @@ It supports both hosted **OpenAI** models and local **Ollama** daemons out of th
 
 ## Architecture & Pipeline Overview
 
-The workflow is orchestrated asynchronously by `ResearchPipeline` (`src/agents_app/orchestrator.py`) across three specialized, tool-free agents (`src/agents_app/agents_factory.py`):
+The workflow is orchestrated asynchronously by `ResearchPipeline` (`src/orchestrator.py`) across three specialized, tool-free agents (`src/agents_factory.py`):
 
 1. **Topic Exploration (`TopicExplorer`)**: Breaks the user's input topic into a structured `TopicOutline` containing non-overlapping subtopics ordered from foundational to advanced, complete with search queries.
 2. **Budgeted Subtopic Research (`SubtopicResearcher` + `SubtopicAnalyst`)**:
@@ -21,7 +21,7 @@ The workflow is orchestrated asynchronously by `ResearchPipeline` (`src/agents_a
 ```text
 ├── pyproject.toml                  # Poetry build & dependency configuration
 └── src/
-    └── agents_app/
+    └── /
         ├── __init__.py             # Public package exports
         ├── agents_factory.py       # Explorer, Analyst, and Writer agent constructors
         ├── config.py               # AppConfig, Provider enum, and LengthProfile presets
@@ -70,13 +70,11 @@ export OPENAI_API_KEY="sk-..."
 
 ## CLI Usage Instructions
 
-You can invoke the CLI either via the Poetry script entry point (`agents-app`) or as a Python module (`python -m agents_app.main`).
+You can invoke the CLI either via the Poetry script entry point or as a Python module (`python -m main`).
 
 ### Synopsis
 ```bash
-poetry run agents-app [OPTIONS] TOPIC
-# or
-poetry run python -m agents_app.main [OPTIONS] TOPIC
+poetry run python -m main [OPTIONS] TOPIC
 ```
 
 ### Arguments & Flags
@@ -96,7 +94,7 @@ poetry run python -m agents_app.main [OPTIONS] TOPIC
 
 ## Content Length Profiles
 
-The `--length` flag maps to predefined `LengthProfile` budgets in `src/agents_app/config.py`:
+The `--length` flag maps to predefined `LengthProfile` budgets in `src/config.py`:
 
 | Profile | Accepted Aliases | Subtopics | Words / Subtopic | Overview Words | Max Rounds | Queries / Round | Sources / Round | Chars / Source | Chars / Round |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
