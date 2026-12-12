@@ -1,0 +1,11 @@
+# ignore python cache
+__pycache__/
+*.pyc
+*.pytest_cache/
+
+# lock files
+poetry.lock
+
+# secure files and secrets
+.env
+config.json
