@@ -1,13 +1,24 @@
-"""CLI entry point: python -m agents_app.main "your research question"."""
+"""CLI entry point: python -m main "topic" --length long --provider ollama."""
 import argparse
 import asyncio
 import logging
-import os
 import sys
+from pathlib import Path
 from uuid import uuid4
-from config import AppConfig
-from orchestrator import PipelineError, ResearchPipeline
-from schemas import AppContext, ResearchReport
+from config import AppConfig, ContentLength, Provider
+from orchestrator import ResearchPipeline
+from outputs import write_outputs
+from providers import ProviderError, preflight
+from runtime import PipelineError
+from schemas import AppContext
+
+
+def _length(value: str) -> ContentLength:
+    """argparse adapter turning ContentLength.parse errors into usage errors."""
+    try:
+        return ContentLength.parse(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -19,47 +30,42 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     Returns:
         Populated argparse namespace.
     """
-    parser = argparse.ArgumentParser(prog="agents_app", description="Run the modular research pipeline.")
-    parser.add_argument("query", help="Research question to investigate.")
+    parser = argparse.ArgumentParser(prog=", description="Research a topic and its subtopics into JSON and Markdown files.")
+    parser.add_argument("topic", help="Topic to research.")
+    parser.add_argument("-l", "--length", type=_length, default=ContentLength.MEDIUM, help="short | medium | long | extra_long (also 'extra long', 'xl').")
+    parser.add_argument("--provider", choices=[p.value for p in Provider], default=Provider.OPENAI.value, help="LLM backend.")
+    parser.add_argument("--model", help="Model name applied to every role (default depends on provider).")
+    parser.add_argument("--ollama-url", help="Ollama base URL (default: OLLAMA_HOST or http://localhost:11434).")
+    parser.add_argument("--out-dir", default="output", help="Directory for the JSON and Markdown files.")
+    parser.add_argument("--concurrency", type=int, help="Parallel subtopic runs (default: 3 OpenAI, 1 Ollama).")
     parser.add_argument("--locale", default="en-US", help="Locale hint for search customization.")
-    parser.add_argument("--lenient", action="store_true", help="Do not require verified YouTube citations.")
-    parser.add_argument("--json", action="store_true", help="Emit the full report as JSON.")
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable lifecycle logging.")
     return parser.parse_args(argv)
 
 
-def render(report: ResearchReport) -> str:
-    """Format a report as human-readable Markdown text."""
-    refs = "\n".join(f"- [{'verified' if c.verified else 'unverified'}] {c.title}: {c.url}" for c in report.citations)
-    follow_ups = "\n".join(f"- {q}" for q in report.follow_up_questions)
-    return f"{report.short_summary}\n\n{report.markdown_report}\n\n## Citations\n{refs}\n\n## Follow-up questions\n{follow_ups}"
-
-
-async def run_cli(args: argparse.Namespace) -> ResearchReport:
-    """Build the pipeline from CLI arguments and execute it once."""
-    config = AppConfig()
-    context = AppContext(
-        request_id=uuid4().hex[:8],
-        user_locale=args.locale,
-        strict_verification=not args.lenient,
-        http_timeout_seconds=config.http_timeout_seconds,
-    )
-    return await ResearchPipeline(config).run(args.query, context)
+async def run_cli(args: argparse.Namespace) -> tuple[Path, Path]:
+    """Build the config, validate the provider, run the pipeline, and write both outputs."""
+    optional = {"ollama_host": args.ollama_url, "max_concurrency": args.concurrency}
+    config = AppConfig.create(Provider(args.provider), args.model, length=args.length, output_dir=Path(args.out_dir), **{k: v for k, v in optional.items() if v is not None})
+    await preflight(config)
+    doc = await ResearchPipeline(config).run(args.topic, AppContext(request_id=uuid4().hex[:8], user_locale=args.locale))
+    paths = write_outputs(doc, config.output_dir)
+    print(f"{doc.stats.subtopic_count} sections, {doc.stats.source_count} sources, {doc.stats.word_count} words in {doc.stats.elapsed_seconds}s")
+    return paths
 
 
 def main(argv: list[str] | None = None) -> int:
     """Run the CLI and return a process exit code."""
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format="%(asctime)s %(levelname)s %(message)s")
-    if not os.environ.get("OPENAI_API_KEY"):
-        print("OPENAI_API_KEY is not set.", file=sys.stderr)
-        return 2
     try:
-        report = asyncio.run(run_cli(args))
-    except PipelineError as exc:
-        print(f"Pipeline failed: {exc}", file=sys.stderr)
+        json_path, md_path = asyncio.run(run_cli(args))
+    except (PipelineError, ProviderError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
         return 1
-    print(report.model_dump_json(indent=2) if args.json else render(report))
+    except KeyboardInterrupt:
+        return 130
+    print(f"JSON:     {json_path}\nMarkdown: {md_path}")
     return 0
 
 

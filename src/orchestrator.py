@@ -1,109 +1,112 @@
-"""Async multi-agent orchestration, error fallbacks, and exception containment."""
+"""Async orchestration: outline -> bounded parallel subtopic research -> synthesis -> document."""
 import asyncio
-from typing import Any
-from agents import RunConfig, Runner, trace
-from agents.exceptions import AgentsException
-from agents.run_error_handlers import RunErrorHandlerInput, RunErrorHandlerResult, RunErrorHandlers
-from agents_factory import create_planner_agent, create_search_agent, create_writer_agent
-from config import AppConfig, build_run_config
-from guardrails import LoggingHooks
-from schemas import AppContext, ResearchReport, WebSearchItem, WebSearchPlan
+import logging
+import time
+from datetime import UTC, datetime
+from agents import trace
+from agents_factory import create_analyst_agent, create_explorer_agent, create_writer_agent
+from config import AppConfig
+from researcher import PLACEHOLDER, SubtopicResearcher
+from retrieval import Retriever, WebRetriever
+from runtime import LLM_ERRORS, AgentRunner, PipelineError
+from schemas import AppContext, ResearchDocument, RunStats, SectionResult, Subtopic, SynthesisDraft, TopicOutline
 
-
-class PipelineError(RuntimeError):
-    """Raised when a non-recoverable pipeline stage fails."""
-
-
-def fallback_handlers(output: Any) -> RunErrorHandlers[AppContext]:
-    """Build error handlers returning a fixed fallback instead of raising.
-
-    Args:
-        output: Value returned as the run's final output on max-turns, refusal, or invalid output.
-
-    Returns:
-        Handler mapping accepted by Runner.run(error_handlers=...).
-    """
-
-    def _handle(_: RunErrorHandlerInput[AppContext]) -> RunErrorHandlerResult:
-        return RunErrorHandlerResult(final_output=output, include_in_history=False)
-
-    return {"max_turns": _handle, "model_refusal": _handle, "invalid_final_output": _handle}
+logger = logging.getLogger("ResearchPipeline")
 
 
 class ResearchPipeline:
-    """Modular orchestrator executing Plan -> Parallel Search -> Synthesize."""
+    """Topic -> subtopics -> budgeted research loops -> combined JSON document."""
 
-    def __init__(self, config: AppConfig | None = None) -> None:
-        """Wire agents, run configuration, and hooks from a single AppConfig."""
-        self.config = config or AppConfig()
-        self.run_config: RunConfig = build_run_config(self.config)
-        self.hooks = LoggingHooks()
-        self.planner = create_planner_agent(self.config)
-        self.searcher = create_search_agent(self.config)
-        self.writer = create_writer_agent(self.config, self.config.enable_media_verification)
+    def __init__(self, config: AppConfig | None = None, retriever: Retriever | None = None) -> None:
+        """Wire agents, runner, and retrieval from a single AppConfig."""
+        self.config = config or AppConfig.create()
+        self.runner = AgentRunner(self.config)
+        self.explorer = create_explorer_agent(self.config)
+        self.writer = create_writer_agent(self.config)
+        self.researcher = SubtopicResearcher(self.config, self.runner, create_analyst_agent(self.config), retriever or WebRetriever(self.config.http_timeout_seconds))
 
-    async def _run(self, agent: Any, prompt: str, context: AppContext, fallback: Any) -> Any:
-        """Execute one agent run with shared limits, hooks, and graceful fallbacks."""
-        return await Runner.run(
-            agent,
-            prompt,
-            context=context,
-            max_turns=self.config.max_turns,
-            run_config=self.run_config,
-            hooks=self.hooks,
-            error_handlers=fallback_handlers(fallback),
+    async def _outline(self, topic: str, context: AppContext) -> TopicOutline:
+        """Explore the topic into the number of subtopics implied by the length profile."""
+        profile = self.config.length.profile
+        prompt = f"Topic: {topic}\nLocale: {context.user_locale}\nProduce exactly {profile.subtopics} subtopics, each with {profile.queries_per_round} search queries."
+        fallback = TopicOutline(subtopics=[Subtopic(title=topic, rationale="Planner fallback: whole topic.", queries=[topic])])
+        try:
+            outline: TopicOutline = await self.runner.run(self.explorer, prompt, context, fallback)
+        except LLM_ERRORS as exc:
+            raise PipelineError(f"Topic exploration failed: {exc}") from exc
+        return TopicOutline(subtopics=outline.subtopics[: profile.subtopics])
+
+    async def _research_all(self, topic: str, outline: TopicOutline, context: AppContext) -> list[SectionResult]:
+        """Research every subtopic under the concurrency cap, containing per-subtopic failures."""
+        gate = asyncio.Semaphore(self.config.max_concurrency)
+
+        async def _bounded(sub: Subtopic) -> SectionResult:
+            async with gate:
+                try:
+                    return await self.researcher.research(topic, sub, context)
+                except LLM_ERRORS as exc:
+                    logger.warning("[%s] subtopic '%s' failed: %r", context.request_id, sub.title, exc)
+                    return SectionResult(title=sub.title, summary="Research failed.", key_points=[], markdown=PLACEHOLDER, sources=[], research_rounds=0)
+
+        sections = list(await asyncio.gather(*(_bounded(s) for s in outline.subtopics)))
+        if not any(s.sources for s in sections):
+            raise PipelineError("No sources were retrieved for any subtopic; check network access and the search backend.")
+        return sections
+
+    async def _synthesize(self, topic: str, sections: list[SectionResult], context: AppContext) -> SynthesisDraft:
+        """Combine section digests into the document frame; degrade to a mechanical frame on failure."""
+        words = self.config.length.profile.overview_words
+        digests = "\n\n".join(f"## {s.title}\n{s.summary}\n" + "\n".join(f"- {p}" for p in s.key_points) for s in sections)
+        prompt = f"Topic: {topic}\nOverview: about {words} words. Conclusion: about {words // 2} words.\n\nSubtopic digests:\n{digests}"
+        fallback = SynthesisDraft(title=topic, overview=" ".join(s.summary for s in sections), conclusion="", follow_up_questions=[])
+        try:
+            return await self.runner.run(self.writer, prompt, context, fallback)
+        except LLM_ERRORS as exc:
+            logger.warning("[%s] synthesis failed, using mechanical frame: %r", context.request_id, exc)
+            return fallback
+
+    def _assemble(self, topic: str, draft: SynthesisDraft, sections: list[SectionResult], started: float) -> ResearchDocument:
+        """Merge the draft frame and sections into the generalised JSON document."""
+        text = " ".join([draft.overview, draft.conclusion, *(s.markdown for s in sections)])
+        stats = RunStats(
+            subtopic_count=len(sections),
+            source_count=sum(len(s.sources) for s in sections),
+            research_rounds=sum(s.research_rounds for s in sections),
+            word_count=len(text.split()),
+            elapsed_seconds=round(time.perf_counter() - started, 1),
+        )
+        return ResearchDocument(
+            topic=topic,
+            title=draft.title,
+            length=self.config.length.value,
+            provider=self.config.provider.value,
+            planner_model=self.config.planner_model,
+            analyst_model=self.config.analyst_model,
+            writer_model=self.config.writer_model,
+            generated_at=datetime.now(UTC).isoformat(timespec="seconds"),
+            overview=draft.overview,
+            sections=sections,
+            conclusion=draft.conclusion,
+            follow_up_questions=draft.follow_up_questions,
+            stats=stats,
         )
 
-    async def _plan(self, query: str, context: AppContext) -> WebSearchPlan:
-        """Decompose the query; fall back to a single direct search on failure."""
-        fallback = WebSearchPlan(searches=[WebSearchItem(reason="Planner fallback: direct query.", query=query)])
-        try:
-            result = await self._run(self.planner, query, context, fallback)
-        except AgentsException as exc:
-            raise PipelineError(f"Planner stage failed: {exc}") from exc
-        return result.final_output_as(WebSearchPlan, raise_if_incorrect_type=True)
-
-    async def _search(self, item: WebSearchItem, context: AppContext, gate: asyncio.Semaphore) -> str:
-        """Execute one bounded search run, containing any SDK failure as a note."""
-        prompt = f"Search term: {item.query}\nReason for searching: {item.reason}"
-        skipped = f"Search skipped: no usable result for '{item.query}'."
-        async with gate:
-            try:
-                result = await self._run(self.searcher, prompt, context, skipped)
-            except AgentsException as exc:
-                return f"### Query: {item.query}\nSearch skipped due to SDK error: {exc}"
-        return f"### Query: {item.query}\n{result.final_output}"
-
-    async def _write(self, query: str, notes: list[str], context: AppContext) -> ResearchReport:
-        """Synthesize notes into a report; degrade to raw notes on refusal or turn exhaustion."""
-        body = "\n\n".join(notes)
-        fallback = ResearchReport(
-            short_summary="Synthesis failed; raw research notes are returned instead.",
-            markdown_report=body,
-            citations=[],
-            follow_up_questions=[],
-        )
-        try:
-            result = await self._run(self.writer, f"Original query: {query}\n\nCollected search notes:\n{body}", context, fallback)
-        except AgentsException as exc:
-            raise PipelineError(f"Writer stage failed: {exc}") from exc
-        return result.final_output_as(ResearchReport, raise_if_incorrect_type=True)
-
-    async def run(self, query: str, context: AppContext) -> ResearchReport:
-        """Execute the full multi-agent workflow under one grouped trace.
+    async def run(self, topic: str, context: AppContext) -> ResearchDocument:
+        """Execute the full workflow under one grouped trace.
 
         Args:
-            query: Natural-language research request.
+            topic: Subject to research.
             context: Per-request dependency container.
 
         Returns:
-            Validated ResearchReport.
+            Combined ResearchDocument ready for JSON and Markdown export.
 
         Raises:
-            PipelineError: When the planner or writer stage fails irrecoverably.
+            PipelineError: When exploration fails or no subtopic yields sources.
         """
-        with trace(self.config.workflow_name, group_id=context.request_id, metadata=self.config.trace_metadata):
-            plan = await self._plan(query, context)
-            gate = asyncio.Semaphore(self.config.max_concurrency)
-            notes = await asyncio.gather(*(self._search(item, context, gate) for item in plan.searches))
-            return await self._write(query, list(notes), context)
+        started = time.perf_counter()
+        with trace(self.config.workflow_name, group_id=context.request_id, metadata=self.config.trace_metadata, disabled=self.runner.run_config.tracing_disabled):
+            outline = await self._outline(topic, context)
+            sections = await self._research_all(topic, outline, context)
+            draft = await self._synthesize(topic, sections, context)
+        return self._assemble(topic, draft, sections, started)
