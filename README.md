@@ -4,8 +4,6 @@ A modular, multi-agent topic-to-subtopic research pipeline built on the **OpenAI
 
 It supports both hosted **OpenAI** models and local **Ollama** daemons out of the box.
 
----
-
 ## Architecture & Pipeline Overview
 
 The workflow is orchestrated asynchronously by `ResearchPipeline` (`src/agents_app/orchestrator.py`) across three specialized, tool-free agents (`src/agents_app/agents_factory.py`):
@@ -37,8 +35,6 @@ The workflow is orchestrated asynchronously by `ResearchPipeline` (`src/agents_a
         ├── runtime.py              # Shared AgentRunner, turn limits, & fallback error handlers
         └── schemas.py              # Pydantic models for structured outputs & final JSON
 ```
-
----
 
 ## Installation & Setup
 
@@ -72,8 +68,6 @@ export OPENAI_API_KEY="sk-..."
    ```
 - **Tracing**: Automatically disabled for local Ollama runs.
 
----
-
 ## CLI Usage Instructions
 
 You can invoke the CLI either via the Poetry script entry point (`agents-app`) or as a Python module (`python -m agents_app.main`).
@@ -100,8 +94,6 @@ poetry run python -m agents_app.main [OPTIONS] TOPIC
 | `-v`, `--verbose` | Flag | `False` | Enables `INFO`-level lifecycle logging (agent start/end events, research rounds, and warnings). |
 | `-h`, `--help` | Flag | — | Show the CLI help message and exit. |
 
----
-
 ## Content Length Profiles
 
 The `--length` flag maps to predefined `LengthProfile` budgets in `src/agents_app/config.py`:
@@ -114,8 +106,6 @@ The `--length` flag maps to predefined `LengthProfile` budgets in `src/agents_ap
 | **`extra_long`** | `xl`, `extralong`, `extra`, `very_long`, `extra long` | 10 | 800 | 400 | 3 | 3 | 5 | 5,000 | 16,000 |
 
 *(Note: Conclusion target word count is automatically set to half of `Overview Words`.)*
-
----
 
 ## Usage Examples
 
@@ -151,8 +141,6 @@ poetry run agents-app "Quantum error correction" \
   --model gpt-4o \
   --length long
 ```
-
----
 
 ## Outputs & Exit Codes
 
