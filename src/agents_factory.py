@@ -5,7 +5,6 @@ from guardrails import synthesis_integrity_guardrail
 from providers import build_model
 from schemas import AppContext, SubtopicFinding, SynthesisDraft, TopicOutline
 
-
 def create_explorer_agent(config: AppConfig) -> Agent[AppContext]:
     """Build the agent that splits a topic into researchable subtopics."""
     return Agent[AppContext](

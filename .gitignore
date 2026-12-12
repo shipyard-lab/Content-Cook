@@ -9,3 +9,9 @@ poetry.lock
 # secure files and secrets
 .env
 config.json
+
+# output directory
+output/
+
+# logs
+log/

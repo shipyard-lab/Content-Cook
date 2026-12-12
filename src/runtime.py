@@ -4,8 +4,10 @@ from agents import Runner
 from agents.exceptions import AgentsException
 from agents.run_error_handlers import RunErrorHandlerInput, RunErrorHandlerResult, RunErrorHandlers
 from openai import OpenAIError
-from config import AppConfig, build_run_config
 from guardrails import LoggingHooks
+
+# local imports
+from config import AppConfig, build_run_config
 from schemas import AppContext
 
 LLM_ERRORS = (AgentsException, OpenAIError)

@@ -9,7 +9,7 @@ import httpx
 import trafilatura
 from ddgs import DDGS
 
-# local improts
+# local import
 from schemas import SourceDoc
 
 logger = logging.getLogger("agents_app")
