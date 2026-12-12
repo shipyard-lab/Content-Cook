@@ -6,7 +6,7 @@ from retrieval import Retriever
 from runtime import LLM_ERRORS, AgentRunner
 from schemas import AppContext, SectionResult, SourceCitation, SourceDoc, Subtopic, SubtopicFinding
 
-logger = logging.getLogger(")
+logger = logging.getLogger("researcher")
 PLACEHOLDER = "_No sources could be retrieved for this subtopic._"
 
 

@@ -30,7 +30,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     Returns:
         Populated argparse namespace.
     """
-    parser = argparse.ArgumentParser(prog=", description="Research a topic and its subtopics into JSON and Markdown files.")
+    parser = argparse.ArgumentParser(prog="main", description="Research a topic and its subtopics into JSON and Markdown files.")
     parser.add_argument("topic", help="Topic to research.")
     parser.add_argument("-l", "--length", type=_length, default=ContentLength.MEDIUM, help="short | medium | long | extra_long (also 'extra long', 'xl').")
     parser.add_argument("--provider", choices=[p.value for p in Provider], default=Provider.OPENAI.value, help="LLM backend.")
