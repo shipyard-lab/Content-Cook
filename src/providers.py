@@ -5,7 +5,6 @@ import httpx
 from agents import Model, OpenAIChatCompletionsModel
 from openai import AsyncOpenAI
 
-# local imports
 from config import AppConfig, Provider
 
 

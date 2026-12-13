@@ -2,16 +2,32 @@
 import asyncio
 import logging
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from agents import trace
-from agents_factory import create_analyst_agent, create_explorer_agent, create_writer_agent
+from agents_factory import create_analyst_agent, create_course_meta_agent, create_explorer_agent, create_lesson_agent, create_writer_agent
 from config import AppConfig
+from course_formatter import CourseFormatter
+from course_schemas import CoursePayload
 from researcher import PLACEHOLDER, SubtopicResearcher
 from retrieval import Retriever, WebRetriever
 from runtime import LLM_ERRORS, AgentRunner, PipelineError
 from schemas import AppContext, ResearchDocument, RunStats, SectionResult, Subtopic, SynthesisDraft, TopicOutline
 
-logger = logging.getLogger("ResearchPipeline")
+logger = logging.getLogger("agents_app")
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineResult:
+    """Bundle of pipeline deliverables.
+
+    Attributes:
+        document: Generalised research document.
+        course: Course-schema payload, or None when course formatting is disabled.
+    """
+
+    document: ResearchDocument
+    course: CoursePayload | None
 
 
 class ResearchPipeline:
@@ -23,6 +39,7 @@ class ResearchPipeline:
         self.runner = AgentRunner(self.config)
         self.explorer = create_explorer_agent(self.config)
         self.writer = create_writer_agent(self.config)
+        self.formatter = CourseFormatter(self.config, self.runner, create_course_meta_agent(self.config), create_lesson_agent(self.config))
         self.researcher = SubtopicResearcher(self.config, self.runner, create_analyst_agent(self.config), retriever or WebRetriever(self.config.http_timeout_seconds))
 
     async def _outline(self, topic: str, context: AppContext) -> TopicOutline:
@@ -91,22 +108,26 @@ class ResearchPipeline:
             stats=stats,
         )
 
-    async def run(self, topic: str, context: AppContext) -> ResearchDocument:
+    async def run(self, topic: str, context: AppContext) -> PipelineResult:
         """Execute the full workflow under one grouped trace.
+
+        Stages: explore -> research loops -> synthesize -> (optional) mold into the course schema.
 
         Args:
             topic: Subject to research.
             context: Per-request dependency container.
 
         Returns:
-            Combined ResearchDocument ready for JSON and Markdown export.
+            PipelineResult holding the research document and, when enabled, the course payload.
 
         Raises:
-            PipelineError: When exploration fails or no subtopic yields sources.
+            PipelineError: When exploration fails, no subtopic yields sources, or the course payload is invalid.
         """
         started = time.perf_counter()
         with trace(self.config.workflow_name, group_id=context.request_id, metadata=self.config.trace_metadata, disabled=self.runner.run_config.tracing_disabled):
             outline = await self._outline(topic, context)
             sections = await self._research_all(topic, outline, context)
             draft = await self._synthesize(topic, sections, context)
-        return self._assemble(topic, draft, sections, started)
+            doc = self._assemble(topic, draft, sections, started)
+            course = await self.formatter.format(doc, context) if self.config.enable_course else None
+        return PipelineResult(doc, course)

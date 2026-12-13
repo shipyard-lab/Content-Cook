@@ -2,7 +2,17 @@
 import re
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
+from course_schemas import CoursePayload
 from schemas import ResearchDocument
+
+
+class OutputPaths(NamedTuple):
+    """Locations of the written files (course is None when not generated)."""
+
+    json: Path
+    markdown: Path
+    course: Path | None
 
 
 def slugify(text: str) -> str:
@@ -38,19 +48,23 @@ def render_markdown(doc: ResearchDocument) -> str:
     return "\n\n".join(parts) + "\n"
 
 
-def write_outputs(doc: ResearchDocument, out_dir: Path) -> tuple[Path, Path]:
-    """Write the JSON and Markdown renderings side by side.
+def write_outputs(doc: ResearchDocument, out_dir: Path, course: CoursePayload | None = None) -> OutputPaths:
+    """Write the JSON and Markdown renderings, plus the course payload when present.
 
     Args:
         doc: Generalised research document.
         out_dir: Target directory, created when missing.
+        course: Optional course-schema payload written as <stem>.course.json.
 
     Returns:
-        Tuple of (json_path, markdown_path).
+        OutputPaths of the written files.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = f"{slugify(doc.topic)}-{doc.length}-{datetime.now():%Y%m%d-%H%M%S}"
     json_path, md_path = out_dir / f"{stem}.json", out_dir / f"{stem}.md"
     json_path.write_text(doc.model_dump_json(indent=2), encoding="utf-8")
     md_path.write_text(render_markdown(doc), encoding="utf-8")
-    return json_path, md_path
+    course_path = out_dir / f"{stem}.course.json" if course else None
+    if course_path:
+        course_path.write_text(course.model_dump_json(indent=2), encoding="utf-8")
+    return OutputPaths(json_path, md_path, course_path)

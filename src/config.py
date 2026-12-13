@@ -3,8 +3,10 @@ import os
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self
 from agents import RunConfig
+
+Level = Literal["Beginner", "Intermediate", "Advanced"]
 
 
 class Provider(StrEnum):
@@ -92,6 +94,27 @@ DEFAULT_MODELS = {Provider.OPENAI: ("gpt-4o-mini", "gpt-4o-mini", "gpt-4o"), Pro
 """(planner, analyst, writer) model defaults per provider."""
 
 
+@dataclass(frozen=True, slots=True)
+class CourseOptions:
+    """Deterministic course metadata supplied by the caller rather than generated.
+
+    Attributes:
+        author: Course author, or None to leave the field null.
+        level: Forced course level, or None to let the agent choose.
+        logo: Logo URL or path, or None.
+        display_order: Sort position (None leaves it unset).
+        points: Points awarded for completing the course.
+        passing_score: Quiz passing percentage recorded in the assessment block.
+    """
+
+    author: str | None = None
+    level: Level | None = None
+    logo: str | None = None
+    display_order: int | None = None
+    points: int = 0
+    passing_score: int = 70
+
+
 def default_ollama_host() -> str:
     """Resolve the Ollama base URL from OLLAMA_HOST, defaulting to localhost."""
     host = os.environ.get("OLLAMA_HOST", "http://localhost:11434").strip().rstrip("/")
@@ -121,7 +144,10 @@ class AppConfig:
         temperature: Sampling temperature for every agent.
         http_timeout_seconds: Timeout for web retrieval requests.
         llm_timeout_seconds: Timeout for Ollama completions.
-        output_dir: Directory receiving the JSON and Markdown files.
+        output_dir: Directory receiving the JSON, Markdown, and course files.
+        enable_course: Mold the research into the strict course schema.
+        format_retries: Retries per formatter call after a guardrail rejection.
+        course: Deterministic course metadata (author, level, logo, order, points).
         workflow_name: Trace identifier shown in the OpenAI Traces dashboard.
         trace_metadata: Key-value metadata attached to generated traces.
     """
@@ -138,6 +164,9 @@ class AppConfig:
     http_timeout_seconds: float = 10.0
     llm_timeout_seconds: float = 600.0
     output_dir: Path = Path("output")
+    enable_course: bool = True
+    format_retries: int = 2
+    course: CourseOptions = CourseOptions()
     workflow_name: str = "topic_research_pipeline"
     trace_metadata: dict[str, str] = field(default_factory=lambda: {"env": "dev"})
 

@@ -4,14 +4,15 @@ from agents import Runner
 from agents.exceptions import AgentsException
 from agents.run_error_handlers import RunErrorHandlerInput, RunErrorHandlerResult, RunErrorHandlers
 from openai import OpenAIError
-from guardrails import LoggingHooks
-
-# local imports
 from config import AppConfig, build_run_config
+from guardrails import LoggingHooks
 from schemas import AppContext
 
 LLM_ERRORS = (AgentsException, OpenAIError)
 """Exceptions raised by SDK limits, guardrail tripwires, and provider transport."""
+
+RAISE = object()
+"""Sentinel fallback meaning: let SDK errors propagate so the caller can retry."""
 
 
 class PipelineError(RuntimeError):
@@ -43,14 +44,14 @@ class AgentRunner:
         self.run_config = build_run_config(config)
         self.hooks = LoggingHooks()
 
-    async def run(self, agent: Any, prompt: str, context: AppContext, fallback: Any) -> Any:
+    async def run(self, agent: Any, prompt: str, context: AppContext, fallback: Any = RAISE) -> Any:
         """Execute one agent run and return its final output (or the fallback on soft failure).
 
         Args:
             agent: Agent to execute.
             prompt: Single-turn input text.
             context: Per-request dependency container.
-            fallback: Output returned when the SDK reports a recoverable failure.
+            fallback: Output returned on recoverable failures; RAISE (default) propagates them instead.
 
         Returns:
             The agent's final_output.
@@ -62,6 +63,6 @@ class AgentRunner:
             max_turns=self.config.max_turns,
             run_config=self.run_config,
             hooks=self.hooks,
-            error_handlers=fallback_handlers(fallback),
+            error_handlers=None if fallback is RAISE else fallback_handlers(fallback),
         )
         return result.final_output
